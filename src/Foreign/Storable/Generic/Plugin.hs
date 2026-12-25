@@ -19,7 +19,11 @@ How to enable:
 module Foreign.Storable.Generic.Plugin (plugin) where
 
 #if   MIN_VERSION_GLASGOW_HASKELL(9,6,1,0)
+#if   MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+import GHC.Core.Opt.Simplify.Env (SimplMode (sm_phase), SimplPhase (..))
+#else
 import GHC.Core.Opt.Simplify.Env (SimplMode (sm_phase))
+#endif
 import GHC.Core.Opt.Simplify (so_mode)
 #endif
 #if   MIN_VERSION_GLASGOW_HASKELL(9,0,1,0)
@@ -64,7 +68,11 @@ isPhase0 (CoreDoSimplify simpl_mode) = case sm_phase $ (so_mode simpl_mode) of
 #else
 isPhase0 (CoreDoSimplify iters simpl_mode) = case sm_phase $ simpl_mode of
 #endif
+#if MIN_VERSION_GLASGOW_HASKELL(9,14,0,0)
+    SimplPhase (Phase 0) -> True
+#else
     Phase 0 -> True
+#endif
     _       -> False
 isPhase0 _ = False
 

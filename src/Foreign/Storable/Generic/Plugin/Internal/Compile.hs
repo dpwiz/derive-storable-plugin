@@ -67,6 +67,13 @@ import GHC.Core.Opt.Pipeline.Types (CoreToDo(..))
 import GHC.Core.Opt.Monad (CoreToDo(..))
 #endif
 import GHC.Core.Lint (lintExpr)
+#if MIN_VERSION_GLASGOW_HASKELL(9,12,0,0)
+import GHC.Core.FVs (exprFreeVars, exprSomeFreeVars)
+import GHC.Core.Subst (extendIdSubstList, mkEmptySubst, substExpr)
+import GHC.Core.Utils (exprType)
+import GHC.Types.Var.Env (mkInScopeSet)
+import GHC.Types.Var.Set (isEmptyVarSet)
+#endif
 import GHC.Types.Basic (CompilerPhase(..), Boxity(..))
 import GHC.Core.Type
 import GHC.Core.TyCon (algTyConRhs, visibleDataCons)
@@ -419,7 +426,26 @@ caseExprIndex scope expr
     , isIndexer ix_id
     -- New expression.
     = Just $ App (App (App ix_var t_int) list_expr) lit_expr
+#if MIN_VERSION_GLASGOW_HASKELL(9,12,0,0)
+    | isIntType (exprType expr)
+    , mentionsOffsets scope expr
+    , closed_expr <- substScope scope expr
+    , isEmptyVarSet (exprFreeVars closed_expr)
+    = Just closed_expr
+#endif
     | otherwise = Nothing
+
+#if MIN_VERSION_GLASGOW_HASKELL(9,12,0,0)
+mentionsOffsets :: [OffsetScope] -> CoreExpr -> Bool
+mentionsOffsets scope = not . isEmptyVarSet . exprSomeFreeVars isOffsetSource
+    where isOffsetSource id = id `elem` [list_id | IntList list_id _ <- scope]
+                           || getOccName (varName id) == mkOccName N.varName "calcOffsets"
+
+substScope :: [OffsetScope] -> CoreExpr -> CoreExpr
+substScope scope expr = substExpr subst expr
+    where subst = extendIdSubstList (mkEmptySubst in_scope) [(getScopeId s, getScopeExpr s) | s <- scope]
+          in_scope = mkInScopeSet (exprFreeVars expr)
+#endif
 
 
 {- Note [Offset substitution]
@@ -667,12 +693,10 @@ replaceIds gstorable_bs other_bs e@(Var id)
     -- For recs. The substituted component has to be removed.
     | isLocalId id
     , ([id_here],rest) <- partition (\x -> id `elem` (map fst x)) $ [bs | Rec bs <- gstorable_bs]
-    , Just (_,expr) <- find ((id==).fst) id_here
-    = replaceIds (map Rec rest) other_bs expr
+    = Let (Rec [(i, replaceIds (dropRec id gstorable_bs) other_bs expr) | (i, expr) <- id_here]) e
     | isLocalId id
     , ([id_here],rest) <- partition (\x -> id `elem` (map fst x)) $ [bs | Rec bs <- other_bs]
-    , Just (_,expr) <- find ((id==).fst) id_here
-    = replaceIds gstorable_bs (map Rec rest) expr
+    = Let (Rec [(i, replaceIds gstorable_bs (dropRec id other_bs) expr) | (i, expr) <- id_here]) e
     -- If is a global id, or id was not found (local inside the expression) - leave it alone.
     | otherwise = e
 -- Replace on the left and right side of application.
@@ -696,6 +720,11 @@ replaceIds gstorable_bs other_bs (Cast e c) = Cast (replaceIds gstorable_bs othe
 replaceIds gstorable_bs other_bs (Tick t e) = Tick t (replaceIds gstorable_bs other_bs e)
 -- For anything else - just return it.
 replaceIds gstorable_bs other_bs e          = e
+
+dropRec :: Id -> [CoreBind] -> [CoreBind]
+dropRec id = filter (not . binds)
+    where binds (Rec bs)     = id `elem` map fst bs
+          binds (NonRec _ _) = False
 
 -- | Compile ordered binding.
 compileGroups :: Flags            -- ^ Error handling.
